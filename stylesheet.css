@@ -1,0 +1,152 @@
+/**
+ * SmartTopBar - Stylesheet
+ * GNOME-style media player and panel widgets
+ */
+
+/* ═══════════════════════════════════════════════════════════════════════ */
+/* PANEL VISIBILITY STATES                                                  */
+/* ═══════════════════════════════════════════════════════════════════════ */
+
+.smart-hide-panel-hidden {
+  pointer-events: none;
+}
+
+.smart-hide-panel-visible {
+  pointer-events: auto;
+}
+
+/* ═══════════════════════════════════════════════════════════════════════ */
+/* MEDIA PLAYER - PANEL BUTTON (COMPACT VIEW)                               */
+/* ═══════════════════════════════════════════════════════════════════════ */
+
+.media-player-button {
+  spacing: 8px;
+  padding: 0 8px;
+}
+
+.media-player-panel-icon {
+  /* Inherit panel icon color */
+}
+
+.media-player-panel-album-art {
+  border-radius: 4px;
+  background-size: cover;
+  -st-background-image-shadow: none;
+}
+
+.media-player-panel-album-art StIcon {
+  border-radius: 4px;
+}
+
+.media-player-panel-label {
+  font-weight: 500;
+  max-width: 200px;
+  text-overflow: ellipsis;
+}
+
+/* ═══════════════════════════════════════════════════════════════════════ */
+/* MEDIA PLAYER - POPUP MENU (EXPANDED VIEW)                                */
+/* ═══════════════════════════════════════════════════════════════════════ */
+
+.media-player-album-art-bin {
+  padding: 16px;
+}
+
+.media-player-album-art {
+  border-radius: 16px;
+  background-color: rgba(128, 128, 128, 0.15);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.2);
+}
+
+.media-player-album-art StIcon {
+  border-radius: 16px;
+}
+
+.media-player-track-info {
+  padding: 8px 16px;
+  spacing: 4px;
+}
+
+.media-player-title {
+  font-size: 1.1em;
+  font-weight: 600;
+  text-align: center;
+}
+
+.media-player-artist {
+  font-size: 0.95em;
+  opacity: 0.8;
+  text-align: center;
+}
+
+.media-player-album {
+  font-size: 0.85em;
+  opacity: 0.6;
+  text-align: center;
+}
+
+/* ═══════════════════════════════════════════════════════════════════════ */
+/* MEDIA PLAYER - SEEK BAR                                                  */
+/* ═══════════════════════════════════════════════════════════════════════ */
+
+.media-player-seek-box {
+  padding: 8px 16px;
+  spacing: 8px;
+}
+
+.media-player-time {
+  font-size: 0.85em;
+  font-feature-settings: "tnum" 1;
+  opacity: 0.7;
+  min-width: 36px;
+}
+
+.media-player-slider {
+  height: 20px;
+  -slider-height: 4px;
+  -slider-background-color: rgba(128, 128, 128, 0.3);
+  -slider-active-background-color: #3584e4;
+  -slider-handle-radius: 8px;
+}
+
+.media-player-slider:hover {
+  -slider-height: 6px;
+}
+
+/* ═══════════════════════════════════════════════════════════════════════ */
+/* MEDIA PLAYER - CONTROLS                                                  */
+/* ═══════════════════════════════════════════════════════════════════════ */
+
+.media-player-controls {
+  padding: 8px 16px 16px;
+  spacing: 16px;
+}
+
+.media-player-control-button {
+  padding: 12px;
+  border-radius: 999px;
+  background-color: transparent;
+  transition-duration: 150ms;
+}
+
+.media-player-control-button:hover {
+  background-color: rgba(128, 128, 128, 0.15);
+}
+
+.media-player-control-button:active {
+  background-color: rgba(128, 128, 128, 0.25);
+}
+
+/* Play/Pause button is larger */
+.media-player-controls > .media-player-control-button:nth-child(2) {
+  padding: 16px;
+  background-color: rgba(128, 128, 128, 0.1);
+}
+
+.media-player-controls > .media-player-control-button:nth-child(2):hover {
+  background-color: rgba(128, 128, 128, 0.2);
+}
+
+.media-player-controls > .media-player-control-button:nth-child(2) StIcon {
+  icon-size: 32px;
+}

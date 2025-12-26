@@ -1,0 +1,9 @@
+{
+  "uuid": "smart-hide-topbar@ziyaad",
+  "name": "Smart Topbar",
+  "description": "Intelligently hide the GNOME top bar based on window state, with smooth animations, edge reveal, multi-monitor support, notification awareness, active window accent colors, and extensive customization options.",
+  "shell-version": ["45", "46", "47", "48", "49"],
+  "settings-schema": "org.gnome.shell.extensions.smart-hide-topbar",
+  "gettext-domain": "smart-hide-topbar",
+  "version": 15
+}

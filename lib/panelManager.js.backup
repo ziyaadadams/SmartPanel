@@ -1,0 +1,975 @@
+/**
+ * SmartTopBar - Panel Visibility Manager
+ * Handles auto-hide panel logic, animations, and visibility conditions
+ */
+
+import GLib from 'gi://GLib';
+import Gio from 'gi://Gio';
+import Meta from 'gi://Meta';
+import Clutter from 'gi://Clutter';
+import Shell from 'gi://Shell';
+import St from 'gi://St';
+
+import * as Main from 'resource:///org/gnome/shell/ui/main.js';
+import * as PointerWatcher from 'resource:///org/gnome/shell/ui/pointerWatcher.js';
+
+import { EASING_MAP, TimeoutManager, SignalManager, Logger } from './utils.js';
+
+export class PanelManager {
+  constructor(settings, extension) {
+    this._settings = settings;
+    this._extension = extension;
+    this._panelBox = Main.layoutManager.panelBox;
+    this._panel = Main.panel;
+    this._baseY = this._panelBox.y;
+    this._originalPanelStyle = this._panel.style || '';
+    this._panelHeight = this._panelBox.height;
+    
+    // Static box for hover detection (HideTopBar style)
+    this._staticBox = new Clutter.ActorBox();
+    this._updateStaticBox();
+    
+    // State
+    this._hidden = false;
+    this._animationActive = false;
+    this._preventHide = false;
+    this._overlayMode = true;
+    this._strutsEnabled = true;
+    this._manuallyToggled = false;
+    this._pressureStartTime = 0;
+    this._destroyed = false;
+    
+    // Pointer tracking (HideTopBar style)
+    this._pointerListener = null;
+    this._blockerMenu = null;
+    this._menuEvent = null;
+    
+    // Managers
+    this._timeouts = new TimeoutManager();
+    this._signals = new SignalManager();
+    this._logger = new Logger('SmartTopBar');
+    
+    // Pointer watching
+    this._pointerWatcher = null;
+    this._pointerWatch = null;
+    this._lastPointerY = -1;
+    
+    // Window tracking
+    this._windowSignals = new Map();
+    this._primaryIndex = Main.layoutManager.primaryIndex;
+    
+    // Read settings and setup
+    this._readConfig();
+    this._logger.setDebugMode(this._debugMode);
+    this._setupChrome();
+    this._connectSignals();
+    this._setupPointerWatcher();
+    this._setupKeybinding();
+    
+    // Initial visibility check with single delayed check
+    // (extension.js already waits for shell startup)
+    this._updateVisibility();
+    this._updatePanelAppearance();
+    
+    // One delayed check to ensure stable state
+    this._timeouts.add(500, () => {
+      if (this._destroyed) return GLib.SOURCE_REMOVE;
+      this._preventHide = false;
+      this._manuallyToggled = false;
+      this._updateVisibility();
+      return GLib.SOURCE_REMOVE;
+    });
+  }
+
+  destroy() {
+    this._destroyed = true;
+    this._logger.log('Starting panel manager cleanup...');
+    
+    this._timeouts.clearAll();
+    this._removePointerListener();
+    this._removePointerWatcher();
+    this._removeKeybinding();
+    
+    // Disconnect menu blocker if active
+    if (this._blockerMenu && this._menuEvent) {
+      try { this._blockerMenu.disconnect(this._menuEvent); } catch (_e) {}
+      this._blockerMenu = null;
+      this._menuEvent = null;
+    }
+    
+    if (this._settingsChangedId && this._settings) {
+      try { this._settings.disconnect(this._settingsChangedId); } catch (_e) {}
+      this._settingsChangedId = 0;
+    }
+    
+    this._signals.disconnectAll();
+    
+    for (const [win, ids] of this._windowSignals.entries()) {
+      for (const id of ids) {
+        try { win.disconnect(id); } catch (_e) {}
+      }
+    }
+    this._windowSignals.clear();
+    
+    // Restore panel using proper show with destroy trigger
+    this._show('destroy');
+    try {
+      this._panel.style = this._originalPanelStyle;
+    } catch (_e) {}
+    
+    this._restoreChrome();
+    this._settings = null;
+    this._extension = null;
+  }
+
+  _readConfig() {
+    if (!this._settings) return;
+    
+    this._autoHideEnabled = this._settings.get_boolean('auto-hide-enabled');
+    this._debugMode = this._settings.get_boolean('debug-mode');
+    this._hideOnAny = this._settings.get_boolean('hide-on-any');
+    this._hideOnTiled = this._settings.get_boolean('hide-on-tiled');
+    this._hideOnMaximized = this._settings.get_boolean('hide-on-maximized');
+    this._hideAlways = this._settings.get_boolean('hide-always');
+    this._hideDelayMs = this._settings.get_int('hide-delay-ms');
+    this._showOnNotification = this._settings.get_boolean('show-on-notification');
+    this._showOnUrgent = this._settings.get_boolean('show-on-urgent');
+    this._overlayMode = this._settings.get_boolean('overlay-mode');
+    this._peekMode = this._settings.get_boolean('peek-mode');
+    this._peekHeight = this._settings.get_int('peek-height');
+    this._edgeRevealEnabled = this._settings.get_boolean('edge-reveal-enabled');
+    this._edgeThreshold = this._settings.get_int('edge-reveal-threshold');
+    this._pressureThresholdMs = this._settings.get_int('pressure-threshold-ms');
+    this._edgeHoldMs = this._settings.get_int('edge-reveal-hold-ms');
+    this._animationsEnabled = this._settings.get_boolean('animations-enabled');
+    this._animationDirection = this._settings.get_string('animation-direction') || 'up';
+    this._animationDuration = this._settings.get_int('animation-duration-ms');
+    this._animationEasing = this._settings.get_string('animation-easing');
+    this._workspaceVisibilityMode = this._settings.get_string('workspace-visibility-mode');
+    
+    // Panel appearance
+    this._panelColorEnabled = this._settings.get_boolean('panel-color-enabled');
+    this._panelColorSource = this._settings.get_string('panel-color-source');
+    this._panelCustomColor = this._settings.get_string('panel-custom-color');
+    this._panelOpacity = this._settings.get_double('panel-opacity');
+    this._dynamicOpacityEnabled = this._settings.get_boolean('dynamic-opacity-enabled');
+    this._dynamicOpacityEmpty = this._settings.get_double('dynamic-opacity-empty');
+    this._dynamicOpacityWindow = this._settings.get_double('dynamic-opacity-window');
+  }
+
+  onSettingChanged(key) {
+    this._readConfig();
+    this._logger.setDebugMode(this._debugMode);
+    
+    if (key === 'auto-hide-enabled') {
+      if (!this._autoHideEnabled) {
+        this._show('disabled');
+      }
+    }
+    
+    if (key === 'edge-reveal-enabled' || key === 'edge-reveal-threshold') {
+      this._removePointerWatcher();
+      this._setupPointerWatcher();
+    }
+    
+    // Update panel appearance on color-related setting changes
+    if (key.startsWith('panel-') || key.startsWith('dynamic-')) {
+      this._updatePanelAppearance();
+    }
+    
+    // Force immediate visibility update (bypass queue)
+    this._updateVisibility();
+  }
+
+  _setupChrome() {
+    if (this._destroyed) return;
+    
+    // In overlay mode, we want the panel to overlay windows (not reserve space)
+    // We'll handle this by tracking whether struts should be enabled
+    // but not aggressively modifying chrome at startup
+    this._strutsEnabled = !this._overlayMode;
+    this._logger.log(`Chrome setup: overlayMode=${this._overlayMode}, strutsEnabled=${this._strutsEnabled}`);
+    
+    // Only modify chrome if we're in overlay mode (need to disable struts)
+    if (this._overlayMode) {
+      try {
+        Main.layoutManager.removeChrome(this._panelBox);
+        Main.layoutManager.addChrome(this._panelBox, {
+          affectsStruts: false,
+          trackFullscreen: true,
+        });
+      } catch (e) {
+        this._logger.error(`setupChrome error: ${e}`);
+      }
+    }
+  }
+
+  _restoreChrome() {
+    // Only restore if we actually changed struts
+    if (this._strutsEnabled) {
+      return;
+    }
+    
+    try {
+      Main.layoutManager.removeChrome(this._panelBox);
+      Main.layoutManager.addChrome(this._panelBox, {
+        affectsStruts: true,
+        trackFullscreen: true,
+      });
+      this._strutsEnabled = true;
+    } catch (_e) {
+      try {
+        this._panelBox.show();
+        this._panelBox.y = 0;
+      } catch (_e2) {}
+    }
+  }
+
+  _connectSignals() {
+    // Settings changes
+    this._settingsChangedId = this._settings.connect('changed', (s, key) => {
+      if (this._destroyed) return;
+      this.onSettingChanged(key);
+    });
+    
+    // Overview
+    this._signals.connect(Main.overview, 'showing', () => {
+      if (this._destroyed) return;
+      this._show('overview');
+    });
+    
+    this._signals.connect(Main.overview, 'hiding', () => {
+      if (this._destroyed) return;
+      this._hide('hiding-overview');
+    });
+    
+    // Window tracking
+    this._signals.connect(global.display, 'notify::focus-window', () => {
+      if (this._destroyed) return;
+      this._queueVisibilityUpdate();
+      this._updatePanelAppearance();
+    });
+    
+    this._signals.connect(global.display, 'window-created', (d, w) => {
+      if (this._destroyed) return;
+      this._trackWindow(w);
+      this._queueVisibilityUpdate();
+    });
+    
+    // Workspace changes
+    this._signals.connect(global.workspace_manager, 'active-workspace-changed', () => {
+      if (this._destroyed) return;
+      // Reset state on workspace change
+      this._preventHide = false;
+      this._manuallyToggled = false;
+      this._queueVisibilityUpdate();
+      this._updatePanelAppearance();
+    });
+    
+    // Panel leave event - HideTopBar style: this is the PRIMARY hide trigger
+    this._signals.connect(Main.panel, 'leave-event', () => {
+      if (this._destroyed) return;
+      this._handleMenus();
+    });
+    
+    // Track existing windows
+    for (const actor of global.get_window_actors()) {
+      this._trackWindow(actor.meta_window);
+    }
+  }
+
+  _trackWindow(win) {
+    if (!win || this._windowSignals.has(win)) return;
+    
+    const ids = [];
+    const updateFn = () => this._queueVisibilityUpdate();
+    
+    try {
+      ids.push(win.connect('size-changed', updateFn));
+      ids.push(win.connect('position-changed', updateFn));
+      ids.push(win.connect('notify::maximized-horizontally', updateFn));
+      ids.push(win.connect('notify::maximized-vertically', updateFn));
+      ids.push(win.connect('notify::minimized', updateFn));
+      ids.push(win.connect('notify::fullscreen', updateFn));
+      ids.push(win.connect('unmanaged', () => {
+        this._untrackWindow(win);
+        this._queueVisibilityUpdate();
+      }));
+      this._windowSignals.set(win, ids);
+    } catch (_e) {}
+  }
+
+  _untrackWindow(win) {
+    const ids = this._windowSignals.get(win);
+    if (ids) {
+      for (const id of ids) {
+        try { win.disconnect(id); } catch (_e) {}
+      }
+      this._windowSignals.delete(win);
+    }
+  }
+
+  _setupPointerWatcher() {
+    if (this._destroyed || !this._edgeRevealEnabled) return;
+    
+    try {
+      this._pointerWatcher = PointerWatcher.getPointerWatcher();
+      this._pointerWatch = this._pointerWatcher.addWatch(100, (x, y) => {
+        if (this._destroyed) return;
+        this._onPointerMoved(x, y);
+      });
+    } catch (e) {
+      this._logger.error(`Pointer watcher error: ${e}`);
+    }
+  }
+
+  _removePointerWatcher() {
+    if (this._pointerWatch && this._pointerWatcher) {
+      try { this._pointerWatcher.removeWatch(this._pointerWatch); } catch (_e) {}
+    }
+    this._pointerWatch = null;
+    // Don't null the watcher itself - we need it for pointer listener
+  }
+
+  _removePointerListener() {
+    if (this._pointerListener) {
+      this._pointerWatcher._removeWatch(this._pointerListener);
+      this._pointerListener = null;
+    }
+  }
+
+  _onPointerMoved(x, y) {
+    if (this._destroyed) return;
+    
+    const monitor = Main.layoutManager.primaryMonitor;
+    const isAtTop = y <= this._edgeThreshold;
+    const isInMonitor = x >= monitor.x && x < monitor.x + monitor.width;
+    
+    // Edge reveal logic - only when hidden and not animating
+    if (this._hidden && !this._animationActive && isAtTop && isInMonitor) {
+      if (this._pressureStartTime === 0) {
+        this._pressureStartTime = GLib.get_monotonic_time();
+      }
+      
+      const elapsed = (GLib.get_monotonic_time() - this._pressureStartTime) / 1000;
+      
+      if (elapsed >= this._pressureThresholdMs) {
+        this._show('edge-reveal');
+        this._pressureStartTime = 0;
+      }
+    } else if (this._hidden) {
+      this._pressureStartTime = 0;
+    }
+    
+    this._lastPointerY = y;
+  }
+
+  // HideTopBar-style: Update the static box for hover detection
+  _updateStaticBox() {
+    this._staticBox.init_rect(
+      this._panelBox.x,
+      this._panelBox.y,
+      this._panelBox.width,
+      this._panelBox.height
+    );
+  }
+
+  // HideTopBar-style: Check if pointer is hovering over panel area
+  _isHovering(x, y) {
+    return (
+      y >= this._staticBox.y1 &&
+      y < this._staticBox.y2 &&
+      x >= this._staticBox.x1 &&
+      x < this._staticBox.x2
+    );
+  }
+
+  // HideTopBar-style: Handle pointer movement after panel is shown
+  _handlePointer(x, y) {
+    if (!this._animationActive && !this._isHovering(x, y)) {
+      this._handleMenus();
+    }
+  }
+
+  // HideTopBar-style: Handle menus before hiding
+  _handleMenus() {
+    if (!Main.overview.visible) {
+      let blocker = Main.panel.menuManager?.activeMenu;
+      if (blocker == null) {
+        this._hide('mouse-left');
+      } else {
+        this._blockerMenu = blocker;
+        this._menuEvent = this._blockerMenu.connect(
+          'open-state-changed',
+          (menu, open) => {
+            if (!open && this._blockerMenu !== null) {
+              this._blockerMenu.disconnect(this._menuEvent);
+              this._menuEvent = null;
+              this._blockerMenu = null;
+              this._handleMenus();
+            }
+          }
+        );
+      }
+    }
+  }
+
+  _setupKeybinding() {
+    this._removeKeybinding();
+    if (this._destroyed) return;
+    
+    try {
+      Main.wm.addKeybinding(
+        'keyboard-shortcut',
+        this._settings,
+        Meta.KeyBindingFlags.NONE,
+        Shell.ActionMode.NORMAL | Shell.ActionMode.OVERVIEW,
+        () => this._togglePanel()
+      );
+      this._keybindingId = 'keyboard-shortcut';
+    } catch (e) {
+      this._logger.error(`Keybinding error: ${e}`);
+    }
+  }
+
+  _removeKeybinding() {
+    if (this._keybindingId) {
+      try { Main.wm.removeKeybinding(this._keybindingId); } catch (_e) {}
+      this._keybindingId = null;
+    }
+  }
+
+  _togglePanel() {
+    if (this._destroyed) return;
+    
+    this._manuallyToggled = true;
+    
+    if (this._hidden) {
+      this._preventHide = true;
+      this._show('keyboard');
+    } else {
+      this._preventHide = false;
+      this._manuallyToggled = false;
+      this._queueVisibilityUpdate();
+    }
+    
+    // Auto-reset manual toggle
+    this._timeouts.add(3000, () => {
+      if (this._destroyed) return GLib.SOURCE_REMOVE;
+      this._manuallyToggled = false;
+      this._preventHide = false;
+      this._queueVisibilityUpdate();
+      return GLib.SOURCE_REMOVE;
+    });
+  }
+
+  _queueVisibilityUpdate() {
+    if (this._visibilityUpdateId) return;
+    
+    this._visibilityUpdateId = this._timeouts.add(50, () => {
+      this._visibilityUpdateId = null;
+      this._updateVisibility();
+      this._updatePanelAppearance();
+      return GLib.SOURCE_REMOVE;
+    });
+  }
+
+  _updateVisibility() {
+    if (this._destroyed) return;
+    if (this._animationActive) return;  // Don't interfere with animations
+    
+    this._logger.log(`updateVisibility: autoHide=${this._autoHideEnabled}, hidden=${this._hidden}`);
+    
+    // If auto-hide disabled, show and stay shown
+    if (!this._autoHideEnabled) {
+      if (this._hidden) {
+        this._show('auto-hide-disabled');
+      }
+      return;
+    }
+    
+    // In overview, stay shown
+    if (Main.overview.visible) {
+      return;
+    }
+    
+    // If already hidden, check if we should show based on intellihide
+    // If already visible, check if we should hide based on intellihide
+    const shouldHide = this._shouldHide();
+    this._logger.log(`shouldHide=${shouldHide}, hidden=${this._hidden}`);
+    
+    if (shouldHide && !this._hidden) {
+      // Should hide and currently visible - trigger hide via handleMenus
+      this._handleMenus();
+    } else if (!shouldHide && this._hidden) {
+      // Should show and currently hidden - show (intellihide)
+      this._show('intellihide');
+    }
+  }
+
+  _shouldHide() {
+    if (this._destroyed) return false;
+    
+    if (this._workspaceVisibilityMode === 'always-show') return false;
+    if (this._hasOpenMenu()) return false;
+    
+    const windows = this._getRelevantWindows();
+    this._logger.log(`shouldHide: ${windows.length} windows`);
+    
+    if (windows.length === 0) {
+      return this._workspaceVisibilityMode !== 'show-empty';
+    }
+    
+    if (this._hideAlways) return true;
+    
+    if (this._hideOnMaximized) {
+      const hasMaxOrFull = windows.some(w => this._isMaximized(w) || w.is_fullscreen());
+      if (hasMaxOrFull) return true;
+    }
+    
+    if (this._hideOnAny) {
+      const touchesTop = windows.some(w => this._touchesTop(w));
+      if (touchesTop) return true;
+    }
+    
+    if (this._hideOnTiled) {
+      const tiledAtTop = windows.some(w => this._isTiled(w) && this._touchesTop(w));
+      if (tiledAtTop) return true;
+    }
+    
+    return false;
+  }
+
+  _getRelevantWindows() {
+    if (this._destroyed) return [];
+    
+    const activeWs = global.workspace_manager.get_active_workspace();
+    const activeWsIndex = activeWs ? activeWs.index() : 0;
+    
+    return global.get_window_actors()
+      .map(a => a.meta_window)
+      .filter(w => w && w.get_window_type() === Meta.WindowType.NORMAL)
+      .filter(w => w.get_monitor() === this._primaryIndex)
+      .filter(w => {
+        const ws = w.get_workspace?.();
+        return ws && ws.index() === activeWsIndex;
+      })
+      .filter(w => !w.minimized && !w.skip_taskbar);
+  }
+
+  _isMaximized(win) {
+    return win.maximized_horizontally && win.maximized_vertically;
+  }
+
+  _isTiled(win) {
+    const rect = win.get_frame_rect();
+    const monitor = Main.layoutManager.primaryMonitor;
+    const isHalfWidth = Math.abs(rect.width - monitor.width / 2) < 50;
+    const isFullHeight = rect.height >= monitor.height - 100;
+    return isHalfWidth && isFullHeight && rect.y <= monitor.y + 10;
+  }
+
+  _touchesTop(win) {
+    const rect = win.get_frame_rect();
+    const monitor = Main.layoutManager.primaryMonitor;
+    return rect.y <= monitor.y + this._panelHeight + 5;
+  }
+
+  _hasOpenMenu() {
+    try {
+      return Main.panel.menuManager?.activeMenu?.isOpen ?? false;
+    } catch (_e) {
+      return false;
+    }
+  }
+
+  // HideTopBar-style hide with animation
+  _hide(trigger) {
+    this._logger.log(`hide(${trigger})`);
+    if (this._preventHide) return;
+    
+    const [mouseX, mouseY] = global.get_pointer();
+    if (trigger === 'mouse-left' && this._isHovering(mouseX, mouseY)) return;
+    
+    if (this._pointerListener) {
+      this._pointerWatcher._removeWatch(this._pointerListener);
+      this._pointerListener = null;
+    }
+    
+    if (this._animationActive) {
+      this._panelBox.remove_all_transitions();
+      this._animationActive = false;
+    }
+    
+    const animTime = this._getAnimationDuration();
+    const deltaY = -this._panelHeight;
+    
+    this._animationActive = true;
+    this._panelBox.ease({
+      y: this._baseY + deltaY,
+      duration: animTime,
+      mode: Clutter.AnimationMode.EASE_OUT_QUAD,
+      onComplete: () => {
+        this._animationActive = false;
+        this._hidden = true;
+        this._panelBox.hide();
+        this._setStruts(false);
+      }
+    });
+  }
+
+  // HideTopBar-style show with animation and pointer tracking
+  _show(trigger) {
+    this._logger.log(`show(${trigger})`);
+    
+    // If already visible and not animating, don't do anything
+    // This prevents disrupting the pointer listener
+    if (!this._hidden && !this._animationActive && trigger !== 'destroy') {
+      return;
+    }
+    
+    if (this._animationActive) {
+      this._panelBox.remove_all_transitions();
+      this._animationActive = false;
+    }
+    
+    this._panelBox.show();
+    this._hidden = false;
+    this._setStruts(true);
+    
+    if (trigger === 'destroy') {
+      this._panelBox.y = this._baseY;
+      this._updateStaticBox();
+      return;
+    }
+    
+    const animTime = this._getAnimationDuration();
+    
+    if (trigger === 'overview' || animTime === 0) {
+      this._panelBox.y = this._baseY;
+      this._updateStaticBox();
+      return;
+    }
+    
+    this._animationActive = true;
+    this._panelBox.ease({
+      y: this._baseY,
+      duration: animTime,
+      mode: Clutter.AnimationMode.EASE_OUT_QUAD,
+      onComplete: () => {
+        this._animationActive = false;
+        this._updateStaticBox();
+        
+        const [mouseX, mouseY] = global.get_pointer();
+        
+        if (!this._isHovering(mouseX, mouseY)) {
+          // Pointer already left, start hiding
+          this._handleMenus();
+        } else if (!this._pointerListener) {
+          // Pointer still hovering, start 10ms polling
+          this._pointerListener = this._pointerWatcher.addWatch(
+            10,
+            this._handlePointer.bind(this)
+          );
+        }
+      }
+    });
+  }
+
+  _setStruts(enable) {
+    // In overlay mode, struts should always be disabled - panel overlays windows
+    // Don't modify chrome dynamically in overlay mode, it's already set up
+    if (this._overlayMode) {
+      return;
+    }
+    
+    // In non-overlay mode, struts toggle based on panel visibility
+    if (this._strutsEnabled === enable) return;
+    
+    try { Main.layoutManager.removeChrome(this._panelBox); } catch (_e) {}
+    try {
+      Main.layoutManager.addChrome(this._panelBox, {
+        affectsStruts: enable,
+        trackFullscreen: true,
+      });
+      this._strutsEnabled = enable;
+      this._logger.log(`Struts set to: ${enable}`);
+    } catch (_e) {}
+  }
+
+  _getAnimationDuration() {
+    return this._animationsEnabled ? this._animationDuration : 0;
+  }
+
+  // ═══════════════════════════════════════════════════════════════════════
+  // PANEL APPEARANCE - Dynamic transparency and color extraction
+  // ═══════════════════════════════════════════════════════════════════════
+
+  _updatePanelAppearance() {
+    if (this._destroyed) return;
+    
+    if (!this._panelColorEnabled) {
+      // Restore original shell theme style
+      this._panel.style = this._originalPanelStyle;
+      return;
+    }
+    
+    const color = this._getPanelColor();
+    const opacity = this._getPanelOpacity();
+    
+    // Apply the color with opacity
+    const finalColor = this._applyOpacityToColor(color, opacity);
+    this._panel.style = `background-color: ${finalColor} !important;`;
+    
+    this._logger.log(`Panel appearance: color=${color}, opacity=${opacity}`);
+  }
+
+  _getPanelColor() {
+    switch (this._panelColorSource) {
+      case 'window':
+        return this._extractWindowColor() || this._extractShellThemeColor() || this._panelCustomColor;
+      case 'custom':
+        return this._panelCustomColor;
+      case 'shell':
+      default:
+        return this._extractShellThemeColor() || 'rgba(0, 0, 0, 0.8)';
+    }
+  }
+
+  _getPanelOpacity() {
+    if (!this._dynamicOpacityEnabled) {
+      return this._panelOpacity;
+    }
+    
+    // Dynamic opacity based on whether windows are touching the top (overlapping panel)
+    const windows = this._getRelevantWindows();
+    const hasOverlappingWindow = windows.some(w => this._touchesTop(w) || this._isMaximized(w));
+    return hasOverlappingWindow ? this._dynamicOpacityWindow : this._dynamicOpacityEmpty;
+  }
+
+  _extractShellThemeColor() {
+    try {
+      const themeNode = this._panel.get_theme_node?.();
+      if (themeNode) {
+        const bgColor = themeNode.get_background_color?.();
+        if (bgColor && bgColor.alpha > 0) {
+          return `rgb(${bgColor.red}, ${bgColor.green}, ${bgColor.blue})`;
+        }
+      }
+      
+      // Fallback: detect light/dark theme
+      const interfaceSettings = new Gio.Settings({ schema_id: 'org.gnome.desktop.interface' });
+      const colorScheme = interfaceSettings.get_string('color-scheme');
+      const isDark = colorScheme === 'prefer-dark';
+      
+      return isDark ? 'rgb(30, 30, 30)' : 'rgb(250, 250, 250)';
+    } catch (e) {
+      this._logger.error(`Shell theme color error: ${e}`);
+      return null;
+    }
+  }
+
+  _extractWindowColor() {
+    try {
+      const focusWindow = global.display.get_focus_window();
+      if (!focusWindow) return null;
+      
+      const wmClass = focusWindow.get_wm_class?.() ?? '';
+      const appId = focusWindow.get_gtk_application_id?.() ?? '';
+      
+      this._logger.log(`Extracting color from window: ${focusWindow.get_title()} (${wmClass})`);
+      
+      // First check hardcoded app colors for specific apps with known colors
+      const hardcodedColor = this._getAppColor(wmClass, appId);
+      if (hardcodedColor) return hardcodedColor;
+      
+      // Detect if app uses dark or light theme based on known patterns
+      const isDark = this._isAppDarkThemed(wmClass, appId);
+      if (isDark !== null) {
+        return isDark ? 'rgb(36, 36, 36)' : 'rgb(246, 246, 246)';
+      }
+      
+      // Fallback to system color scheme
+      const interfaceSettings = new Gio.Settings({ schema_id: 'org.gnome.desktop.interface' });
+      const colorScheme = interfaceSettings.get_string('color-scheme');
+      return colorScheme === 'prefer-dark' ? 'rgb(36, 36, 36)' : 'rgb(246, 246, 246)';
+    } catch (e) {
+      this._logger.error(`Window color extraction error: ${e}`);
+      return null;
+    }
+  }
+
+  _isAppDarkThemed(wmClass, appId) {
+    const lowerWmClass = wmClass.toLowerCase();
+    const lowerAppId = appId.toLowerCase();
+    
+    // Apps that always use dark themes
+    const alwaysDark = [
+      'code', 'code-oss', 'visual-studio-code', 'vscodium',
+      'spotify', 'discord', 'slack', 'steam', 'steamwebhelper',
+      'obs', 'obs-studio', 'kdenlive', 'blender',
+      'gimp', 'inkscape', 'darktable', 'rawtherapee',
+      'terminal', 'gnome-terminal', 'tilix', 'alacritty', 'kitty', 'konsole', 'wezterm',
+      'cider', 'lollypop', 'amberol', 'g4music', 'rhythmbox',
+      'sublime_text', 'sublime-text',
+      'jetbrains', 'intellij', 'pycharm', 'webstorm', 'clion', 'rider', 'goland',
+      'atom', 'brackets',
+    ];
+    
+    for (const app of alwaysDark) {
+      if (lowerWmClass.includes(app) || lowerAppId.includes(app)) {
+        return true;
+      }
+    }
+    
+    // Apps that always use light themes
+    const alwaysLight = [
+      'libreoffice',
+    ];
+    
+    for (const app of alwaysLight) {
+      if (lowerWmClass.includes(app) || lowerAppId.includes(app)) {
+        return false;
+      }
+    }
+    
+    // GNOME apps and GTK apps follow system theme
+    if (lowerAppId.startsWith('org.gnome.') || 
+        lowerAppId.startsWith('org.gtk.') ||
+        lowerWmClass.includes('nautilus') ||
+        lowerWmClass.includes('gedit') ||
+        lowerWmClass.includes('evince') ||
+        lowerWmClass.includes('epiphany') ||
+        lowerWmClass.includes('gnome-')) {
+      const interfaceSettings = new Gio.Settings({ schema_id: 'org.gnome.desktop.interface' });
+      const colorScheme = interfaceSettings.get_string('color-scheme');
+      return colorScheme === 'prefer-dark';
+    }
+    
+    // Firefox, Chrome, and Electron apps often follow system theme
+    if (lowerWmClass.includes('firefox') || 
+        lowerWmClass.includes('chrome') || 
+        lowerWmClass.includes('chromium') ||
+        lowerWmClass.includes('electron')) {
+      const interfaceSettings = new Gio.Settings({ schema_id: 'org.gnome.desktop.interface' });
+      const colorScheme = interfaceSettings.get_string('color-scheme');
+      return colorScheme === 'prefer-dark';
+    }
+    
+    return null; // Unknown, will use fallback
+  }
+
+  _getAppColor(wmClass, appId) {
+    // Apps with specific brand/theme colors
+    const appColors = {
+      // Music players
+      'spotify': 'rgb(18, 18, 18)',
+      'cider': 'rgb(30, 30, 30)',
+      'lollypop': 'rgb(36, 36, 36)',
+      'amberol': 'rgb(36, 36, 36)',
+      'rhythmbox': 'rgb(36, 36, 36)',
+      
+      // Code editors (usually dark)
+      'code': 'rgb(30, 30, 30)',
+      'code-oss': 'rgb(30, 30, 30)',
+      'visual-studio-code': 'rgb(30, 30, 30)',
+      'vscodium': 'rgb(30, 30, 30)',
+      'sublime_text': 'rgb(35, 38, 41)',
+      'atom': 'rgb(33, 37, 43)',
+      
+      // JetBrains IDEs
+      'jetbrains': 'rgb(43, 45, 48)',
+      'intellij': 'rgb(43, 45, 48)',
+      'pycharm': 'rgb(43, 45, 48)',
+      'webstorm': 'rgb(43, 45, 48)',
+      'clion': 'rgb(43, 45, 48)',
+      'rider': 'rgb(43, 45, 48)',
+      'goland': 'rgb(43, 45, 48)',
+      
+      // Communication
+      'discord': 'rgb(49, 51, 56)',
+      'slack': 'rgb(26, 29, 33)',
+      'telegram': 'rgb(23, 33, 43)',
+      'signal': 'rgb(32, 32, 32)',
+      
+      // Gaming
+      'steam': 'rgb(27, 40, 56)',
+      'lutris': 'rgb(36, 36, 36)',
+      
+      // Media/Creative
+      'obs': 'rgb(38, 38, 38)',
+      'obs-studio': 'rgb(38, 38, 38)',
+      'kdenlive': 'rgb(35, 38, 41)',
+      'blender': 'rgb(44, 44, 44)',
+      'gimp': 'rgb(60, 60, 60)',
+      'inkscape': 'rgb(48, 48, 48)',
+      
+      // Terminals
+      'gnome-terminal': 'rgb(36, 36, 36)',
+      'tilix': 'rgb(36, 36, 36)',
+      'alacritty': 'rgb(30, 30, 30)',
+      'kitty': 'rgb(30, 30, 30)',
+      'wezterm': 'rgb(30, 30, 30)',
+      'konsole': 'rgb(36, 36, 36)',
+      
+      // Browsers adapt to system, return null
+      'firefox': null,
+      'google-chrome': null,
+      'chromium': null,
+    };
+    
+    const lowerWmClass = wmClass.toLowerCase();
+    const lowerAppId = appId.toLowerCase();
+    
+    for (const [key, color] of Object.entries(appColors)) {
+      if (lowerWmClass.includes(key) || lowerAppId.includes(key)) {
+        return color;
+      }
+    }
+    
+    return null;
+  }
+
+  _applyOpacityToColor(color, opacity) {
+    if (!color) return `rgba(0, 0, 0, ${opacity})`;
+    
+    // Parse rgb/rgba color and apply opacity
+    const rgbMatch = color.match(/rgb\((\d+),\s*(\d+),\s*(\d+)\)/);
+    if (rgbMatch) {
+      const [, r, g, b] = rgbMatch;
+      return `rgba(${r}, ${g}, ${b}, ${opacity})`;
+    }
+    
+    const rgbaMatch = color.match(/rgba\((\d+),\s*(\d+),\s*(\d+),\s*[\d.]+\)/);
+    if (rgbaMatch) {
+      const [, r, g, b] = rgbaMatch;
+      return `rgba(${r}, ${g}, ${b}, ${opacity})`;
+    }
+    
+    // If it's a hex color
+    if (color.startsWith('#')) {
+      const hex = color.slice(1);
+      const r = parseInt(hex.slice(0, 2), 16);
+      const g = parseInt(hex.slice(2, 4), 16);
+      const b = parseInt(hex.slice(4, 6), 16);
+      return `rgba(${r}, ${g}, ${b}, ${opacity})`;
+    }
+    
+    return color;
+  }
+
+  // Public methods for external modules
+  isHidden() {
+    return this._hidden;
+  }
+
+  forceShow(reason) {
+    this._preventHide = true;
+    this._show(reason);
+  }
+
+  allowHide() {
+    this._preventHide = false;
+    this._queueVisibilityUpdate();
+  }
+}

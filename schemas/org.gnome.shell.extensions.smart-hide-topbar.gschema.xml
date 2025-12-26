@@ -1,0 +1,257 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<schemalist>
+  <schema id="org.gnome.shell.extensions.smart-hide-topbar"
+          path="/org/gnome/shell/extensions/smart-hide-topbar/">
+
+    <!-- ═══════════════════════════════════════════════════════════════ -->
+    <!-- MASTER CONTROLS -->
+    <!-- ═══════════════════════════════════════════════════════════════ -->
+    <key name="auto-hide-enabled" type="b">
+      <default>true</default>
+      <summary>Enable auto-hide</summary>
+      <description>Master toggle to enable or disable automatic hiding.</description>
+    </key>
+    
+    <key name="keyboard-shortcut" type="as">
+      <default>['&lt;Super&gt;h']</default>
+      <summary>Toggle keyboard shortcut</summary>
+      <description>Keyboard shortcut to toggle panel visibility.</description>
+    </key>
+
+    <key name="debug-mode" type="b">
+      <default>false</default>
+      <summary>Debug mode</summary>
+      <description>Log detailed info to journal for debugging.</description>
+    </key>
+
+    <!-- ═══════════════════════════════════════════════════════════════ -->
+    <!-- HIDE CONDITIONS -->
+    <!-- ═══════════════════════════════════════════════════════════════ -->
+    <key name="hide-on-any" type="b">
+      <default>true</default>
+      <summary>Any window near top</summary>
+      <description>Hide when any window touches the top edge.</description>
+    </key>
+    
+    <key name="hide-on-tiled" type="b">
+      <default>true</default>
+      <summary>Tiled windows</summary>
+      <description>Hide when a tiled window touches the top edge.</description>
+    </key>
+    
+    <key name="hide-on-maximized" type="b">
+      <default>true</default>
+      <summary>Maximized windows</summary>
+      <description>Hide when focused window is maximized or fullscreen.</description>
+    </key>
+    
+    <key name="hide-always" type="b">
+      <default>false</default>
+      <summary>Always hide</summary>
+      <description>Always hide when any window exists.</description>
+    </key>
+    
+    <key name="hide-delay-ms" type="i">
+      <range min="0" max="2000"/>
+      <default>0</default>
+      <summary>Hide delay (ms)</summary>
+      <description>Wait this long after hide condition is met before hiding.</description>
+    </key>
+
+    <!-- ═══════════════════════════════════════════════════════════════ -->
+    <!-- SHOW CONDITIONS -->
+    <!-- ═══════════════════════════════════════════════════════════════ -->
+    <key name="show-on-notification" type="b">
+      <default>false</default>
+      <summary>Show on notification</summary>
+      <description>Temporarily show panel when a notification arrives.</description>
+    </key>
+    
+    <key name="show-on-urgent" type="b">
+      <default>true</default>
+      <summary>Show on urgent/attention</summary>
+      <description>Show when an app demands attention.</description>
+    </key>
+
+    <!-- ═══════════════════════════════════════════════════════════════ -->
+    <!-- PANEL MODE -->
+    <!-- ═══════════════════════════════════════════════════════════════ -->
+    <key name="overlay-mode" type="b">
+      <default>true</default>
+      <summary>Overlay mode</summary>
+      <description>Panel slides over windows without resizing them.</description>
+    </key>
+    
+    <key name="peek-mode" type="b">
+      <default>false</default>
+      <summary>Peek mode</summary>
+      <description>Leave a thin strip visible when hidden.</description>
+    </key>
+    
+    <key name="peek-height" type="i">
+      <range min="1" max="10"/>
+      <default>3</default>
+      <summary>Peek height (px)</summary>
+      <description>Height of visible strip in peek mode.</description>
+    </key>
+
+    <key name="workspace-visibility-mode" type="s">
+      <default>'auto'</default>
+      <summary>Workspace visibility</summary>
+      <description>'auto', 'show-empty' (show on empty workspace), or 'always-show'.</description>
+    </key>
+
+    <!-- ═══════════════════════════════════════════════════════════════ -->
+    <!-- EDGE REVEAL -->
+    <!-- ═══════════════════════════════════════════════════════════════ -->
+    <key name="edge-reveal-enabled" type="b">
+      <default>true</default>
+      <summary>Enable edge reveal</summary>
+      <description>Show panel when pointer reaches screen edge.</description>
+    </key>
+    
+    <key name="edge-reveal-threshold" type="i">
+      <range min="0" max="100"/>
+      <default>1</default>
+      <summary>Edge threshold (px)</summary>
+      <description>Distance from edge that triggers reveal.</description>
+    </key>
+    
+    <key name="pressure-threshold-ms" type="i">
+      <range min="0" max="1000"/>
+      <default>100</default>
+      <summary>Pressure threshold (ms)</summary>
+      <description>How long pointer must stay at edge before reveal (0 = instant).</description>
+    </key>
+    
+    <key name="edge-reveal-hold-ms" type="i">
+      <range min="100" max="5000"/>
+      <default>500</default>
+      <summary>Hold time (ms)</summary>
+      <description>How long panel stays visible after pointer leaves.</description>
+    </key>
+
+    <!-- ═══════════════════════════════════════════════════════════════ -->
+    <!-- ANIMATION -->
+    <!-- ═══════════════════════════════════════════════════════════════ -->
+    <key name="animations-enabled" type="b">
+      <default>true</default>
+      <summary>Enable animations</summary>
+      <description>Use smooth slide animations.</description>
+    </key>
+    
+    <key name="animation-direction" type="s">
+      <default>'up'</default>
+      <summary>Animation direction</summary>
+      <description>Direction the panel slides: 'up', 'down', 'left', 'right'.</description>
+    </key>
+    
+    <key name="animation-duration-ms" type="i">
+      <range min="50" max="500"/>
+      <default>200</default>
+      <summary>Animation duration (ms)</summary>
+      <description>Duration of show/hide animation.</description>
+    </key>
+    
+    <key name="animation-easing" type="s">
+      <default>'ease-out'</default>
+      <summary>Animation easing</summary>
+      <description>Easing function for animations.</description>
+    </key>
+
+    <!-- ═══════════════════════════════════════════════════════════════ -->
+    <!-- MEDIA PLAYER -->
+    <!-- ═══════════════════════════════════════════════════════════════ -->
+    <key name="media-player-enabled" type="b">
+      <default>true</default>
+      <summary>Enable media player</summary>
+      <description>Show media player controls in the panel.</description>
+    </key>
+    
+    <key name="media-player-position" type="s">
+      <default>'center'</default>
+      <summary>Media player position</summary>
+      <description>'left', 'center', or 'right' position in the panel.</description>
+    </key>
+    
+    <key name="media-player-show-controls" type="b">
+      <default>true</default>
+      <summary>Show playback controls</summary>
+      <description>Show play/pause, next, previous buttons.</description>
+    </key>
+    
+    <key name="media-player-show-track-info" type="b">
+      <default>true</default>
+      <summary>Show track info</summary>
+      <description>Display song title and artist.</description>
+    </key>
+    
+    <key name="media-player-show-album-art" type="b">
+      <default>true</default>
+      <summary>Show album art</summary>
+      <description>Display album artwork in the popup.</description>
+    </key>
+    
+    <key name="media-player-max-width" type="i">
+      <range min="50" max="400"/>
+      <default>200</default>
+      <summary>Max width (px)</summary>
+      <description>Maximum width of the media player label in the panel.</description>
+    </key>
+
+    <key name="media-player-panel-icon" type="s">
+      <default>'music'</default>
+      <summary>Panel icon display</summary>
+      <description>'music' for generic music icon, 'app' for player app icon, 'album' for album art thumbnail.</description>
+    </key>
+
+    <!-- ═══════════════════════════════════════════════════════════════ -->
+    <!-- PANEL APPEARANCE -->
+    <!-- ═══════════════════════════════════════════════════════════════ -->
+    <key name="panel-color-enabled" type="b">
+      <default>false</default>
+      <summary>Override panel color</summary>
+      <description>Override the shell theme panel color with custom settings.</description>
+    </key>
+    
+    <key name="panel-color-source" type="s">
+      <default>'shell'</default>
+      <summary>Color source</summary>
+      <description>'shell' (shell theme), 'window' (focused window), or 'custom' (custom color).</description>
+    </key>
+    
+    <key name="panel-custom-color" type="s">
+      <default>'rgba(0, 0, 0, 0.8)'</default>
+      <summary>Custom panel color</summary>
+      <description>Custom color for the panel background.</description>
+    </key>
+    
+    <key name="panel-opacity" type="d">
+      <range min="0.0" max="1.0"/>
+      <default>0.8</default>
+      <summary>Panel opacity</summary>
+      <description>Opacity of the panel background.</description>
+    </key>
+    
+    <key name="dynamic-opacity-enabled" type="b">
+      <default>false</default>
+      <summary>Dynamic opacity</summary>
+      <description>Change opacity based on window state.</description>
+    </key>
+    
+    <key name="dynamic-opacity-empty" type="d">
+      <range min="0.0" max="1.0"/>
+      <default>0.0</default>
+      <summary>Opacity when empty</summary>
+      <description>Panel opacity when no windows are open (0 = transparent).</description>
+    </key>
+    
+    <key name="dynamic-opacity-window" type="d">
+      <range min="0.0" max="1.0"/>
+      <default>0.8</default>
+      <summary>Opacity with window</summary>
+      <description>Panel opacity when windows are present.</description>
+    </key>
+
+  </schema>
+</schemalist>
